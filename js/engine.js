@@ -403,10 +403,20 @@ export async function beginEncounter() {
     raw = first.raw;
     validated = validateEncounter(first.parsed);
     if (!validated) {
+      const kept = sanitizeText(
+        first.parsed?.narration || state.streamingText || "",
+        CLAMPS.maxNarrationLen
+      );
+      if (kept) setStream(`${kept}\n\n（語り直しています…）`);
       const second = await llm.generateEncounter(state, {
-        onStream: (_r, peek) => setStream(peek),
+        onStream: (_r, peek) =>
+          setStream(
+            kept
+              ? `${kept}\n\n（語り直しています…）\n\n${peek || ""}`
+              : peek
+          ),
       });
-      raw = second.raw;
+      raw = `${first.raw || ""}\n\n==== engine-retry ====\n\n${second.raw || ""}`;
       validated = validateEncounter(second.parsed);
     }
   } catch (e) {
@@ -449,10 +459,20 @@ export async function chooseAction(choiceText) {
     raw = first.raw;
     validated = validateResolve(first.parsed);
     if (!validated) {
+      const kept = sanitizeText(
+        first.parsed?.narration || state.streamingText || "",
+        CLAMPS.maxNarrationLen
+      );
+      if (kept) setStream(`${kept}\n\n（語り直しています…）`);
       const second = await llm.resolveAction(state, choice, {
-        onStream: (_r, peek) => setStream(peek),
+        onStream: (_r, peek) =>
+          setStream(
+            kept
+              ? `${kept}\n\n（語り直しています…）\n\n${peek || ""}`
+              : peek
+          ),
       });
-      raw = second.raw;
+      raw = `${first.raw || ""}\n\n==== engine-retry ====\n\n${second.raw || ""}`;
       validated = validateResolve(second.parsed);
     }
   } catch (e) {
