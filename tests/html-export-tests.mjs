@@ -23,6 +23,16 @@ engine.setImagesEnabled(true);
 await image.loadImageModel(() => {});
 await engine.startAdventure();
 await engine.advance();
+for (let i = 0; i < 50; i++) {
+  if (
+    (engine.getState().story || []).some(
+      (e) => e.kind === "image" && e.status === "ready"
+    )
+  ) {
+    break;
+  }
+  await new Promise((r) => setTimeout(r, 20));
+}
 
 const html = engine.storyHtmlDocument();
 assert.ok(html.includes("btn-copy-all"), "whole-story copy button");

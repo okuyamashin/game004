@@ -44,6 +44,12 @@ assert.ok(
   maxHp <= Math.ceil(atk * PACING.bossHpAtkFactor) + 1,
   `monster hp ${maxHp} should be capped vs atk ${atk}`
 );
+// 挨絵は遭遇提示後に非同期
+for (let i = 0; i < 50; i++) {
+  s = engine.getState();
+  if (s.story.some((e) => e.kind === "image" && e.status === "ready")) break;
+  await new Promise((r) => setTimeout(r, 20));
+}
 assert.ok(s.story.some((e) => e.kind === "image" && e.status === "ready"));
 
 // 逃げ以外で手数以内に終わる

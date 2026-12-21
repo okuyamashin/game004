@@ -326,7 +326,7 @@ function fallbackResolve(choice) {
   const mon = state.encounter?.monster;
   const dmg = Math.max(1, totalAtk(state.player) - 2);
   const hit = Math.max(1, (mon?.atk || 8) - totalDef(state.player));
-  if (/逃|退/.test(choice)) {
+  if (/逃|離脱|逃げ/.test(choice)) {
     return {
       narration: "霧のなかへ一歩ずれた。戦闘はうやむやに終わる。",
       discardLine: "",
@@ -368,6 +368,41 @@ function fallbackEnding(kind) {
   };
 }
 
+const ILLUST_TIMEOUT_MS = 120000;
+
+function markImageStatus(id, patch, { onlyIfPending = false } = {}) {
+  state.story = state.story.map((e) => {
+    if (e.id !== id) return e;
+    if (onlyIfPending && e.status !== "pending") return e;
+    return { ...e, ...patch };
+  });
+}
+
+/** pending のまま残った挨絵を error にして UI ロックを外す */
+export function clearStuckIllustrations(reason = "挨絵を打ち切りました") {
+  let changed = false;
+  state.story = (state.story || []).map((e) => {
+    if (e.kind === "image" && e.status === "pending") {
+      changed = true;
+      return { ...e, status: "error", progress: reason, src: "" };
+    }
+    return e;
+  });
+  if (changed) emit();
+  return changed;
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${label || "処理"}がタイムアウトしました`)),
+      ms
+    );
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function maybeDrawIllustration({ imagePrompt, label, alt }) {
   if (!imagesEnabled || !image.isImageReady()) return;
   const prompt = image.buildImagePrompt(imagePrompt, label);
@@ -386,28 +421,32 @@ async function maybeDrawIllustration({ imagePrompt, label, alt }) {
   ];
   emit();
   try {
-    const res = await image.generateIllustration(prompt, {
-      label,
-      onProgress: (msg) => {
-        const entry = state.story.find((e) => e.id === id);
-        if (entry) entry.progress = msg;
-        emit();
-      },
-    });
-    state.story = state.story.map((e) =>
-      e.id === id
-        ? { ...e, status: "ready", src: res.dataUrl, progress: "" }
-        : e
+    const res = await withTimeout(
+      image.generateIllustration(prompt, {
+        label,
+        onProgress: (msg) => {
+          const entry = state.story.find((e) => e.id === id);
+          if (entry) entry.progress = msg;
+          emit();
+        },
+      }),
+      ILLUST_TIMEOUT_MS,
+      "挨絵"
+    );
+    markImageStatus(
+      id,
+      { status: "ready", src: res.dataUrl, progress: "" },
+      { onlyIfPending: true }
     );
   } catch (e) {
-    state.story = state.story.map((e) =>
-      e.id === id
-        ? {
-            ...e,
-            status: "error",
-            progress: String(e.message || e),
-          }
-        : e
+    markImageStatus(
+      id,
+      {
+        status: "error",
+        progress: String(e.message || e),
+        src: "",
+      },
+      { onlyIfPending: true }
     );
   }
   emit();
@@ -418,6 +457,7 @@ async function writeEnding(kind) {
   state.ending = kind;
   if (kind === "win") state.cleared = true;
   if (kind === "lose") state.gameOver = true;
+  clearStuckIllustrations();
   emit();
 
   let raw = "";
@@ -447,8 +487,11 @@ async function writeEnding(kind) {
   state.lastRawJson = raw;
   appendStory("title", title);
   appendStory("ending", narration);
+  // 挨絵完了を待たず epilogue に進める（SD-Turbo ハングで終章 UI が死ぬのを防ぐ）
+  state.phase = "epilogue";
   emit();
-  await maybeDrawIllustration({
+  save();
+  void maybeDrawIllustration({
     imagePrompt:
       imagePrompt ||
       (kind === "win"
@@ -456,10 +499,9 @@ async function writeEnding(kind) {
         : "fallen traveler in mist, broken path, quiet ending"),
     label: title,
     alt: title,
+  }).catch(() => {
+    clearStuckIllustrations("終章の挨絵に失敗しました");
   });
-  state.phase = "epilogue";
-  emit();
-  save();
 }
 
 function checkDeath() {
@@ -478,9 +520,40 @@ export async function startAdventure() {
 
 /** 道を進む：任意で短い道中 → 次の戦闘 */
 export async function advance() {
-  if (state.phase !== "road" || state.cleared || state.gameOver) return;
+  if (state.cleared || state.gameOver) {
+    if (state.phase !== "epilogue") {
+      await writeEnding(state.ending === "lose" ? "lose" : "win");
+    }
+    return;
+  }
+  // pending 挨絵でボタンが死ぬのを防ぐ
+  clearStuckIllustrations();
+  if (state.phase !== "road") {
+    // 遭遇生成の途中で中断された等：道に戻して再試行可能に
+    if (state.phase === "encounter" && !state.encounter) {
+      state.phase = "road";
+      emit();
+    } else {
+      return;
+    }
+  }
   if (state.encounterIndex >= PACING.totalEncounters) {
-    await writeEnding("win");
+    try {
+      await writeEnding("win");
+    } catch (e) {
+      appendStory(
+        "note",
+        `終章の生成に失敗したため、控えの結びを使います。（${e.message || e}）`
+      );
+      state.cleared = true;
+      state.ending = "win";
+      state.phase = "epilogue";
+      const fb = fallbackEnding("win");
+      appendStory("title", fb.title);
+      appendStory("ending", fb.narration);
+      emit();
+      save();
+    }
     return;
   }
 
@@ -524,11 +597,37 @@ export async function advance() {
     emit();
   }
 
-  await beginEncounter();
+  try {
+    await beginEncounter();
+  } catch (e) {
+    clearStuckIllustrations();
+    // 最終戦を含む遭遇開始失敗でも、フォールバック遭遇を必ず出す
+    if (!state.encounter || state.phase !== "encounter") {
+      const boss = isBossBattle(state);
+      const battleNo = nextBattleNumber(state);
+      const validated = fallbackEncounter(boss, battleNo);
+      appendStory(
+        "note",
+        `語り手が詰まったため控えの遭遇を使います。（${e.message || e}）`
+      );
+      appendStory("narration", validated.narration);
+      state.encounter = {
+        ...validated,
+        isBoss: boss,
+        battleNo,
+        actionsTaken: 0,
+        monster: { ...validated.monster },
+      };
+      state.phase = "encounter";
+      emit();
+      save();
+    }
+  }
 }
 
 export async function beginEncounter() {
   if (state.cleared || state.gameOver) return;
+  clearStuckIllustrations();
   const boss = isBossBattle(state);
   const n = nextBattleNumber(state);
   state.phase = "encounter";
@@ -580,13 +679,15 @@ export async function beginEncounter() {
   };
   state.phase = "encounter";
   emit();
-  // 文章のあとで挨絵（GPU 競合を避ける）
-  await maybeDrawIllustration({
+  save();
+  // 挨絵は文章・選択肢の後ろで非同期（完了待ちで最終戦が死ぬのを防ぐ）
+  void maybeDrawIllustration({
     imagePrompt: validated.imagePrompt,
     label: validated.monster.name,
     alt: validated.monster.name,
+  }).catch(() => {
+    clearStuckIllustrations("挨絵に失敗しました");
   });
-  save();
 }
 
 export async function chooseAction(choiceText) {
@@ -598,7 +699,8 @@ export async function chooseAction(choiceText) {
   state.phase = "resolve_wait";
   state.encounter.actionsTaken = (state.encounter.actionsTaken || 0) + 1;
   const actionIndex = state.encounter.actionsTaken;
-  const escapedIntent = /逃|退|離脱|走る/.test(choice);
+  // 「退く」「間合い」は戦術移動。逃走は逃/離脱/走る系のみ（最終戦ループ防止）
+  const escapedIntent = /逃|離脱|走って逃|逃げ/.test(choice);
   emit();
 
   let raw = "";
@@ -694,12 +796,46 @@ export async function chooseAction(choiceText) {
           : `戦いを終えた。（${state.encounterIndex}/${PACING.totalEncounters}）`
       );
       if (wasBoss || state.encounterIndex >= PACING.totalEncounters) {
-        await writeEnding("win");
+        try {
+          await writeEnding("win");
+        } catch (e) {
+          appendStory(
+            "note",
+            `終章に失敗したため控えを使います。（${e.message || e}）`
+          );
+          state.cleared = true;
+          state.ending = "win";
+          state.phase = "epilogue";
+          const fb = fallbackEnding("win");
+          appendStory("title", fb.title);
+          appendStory("ending", fb.narration);
+          emit();
+          save();
+        }
         return;
       }
       state.phase = "road";
+    } else if (wasBoss) {
+      // 最終戦からの逃走でも物語を閉じる（「最終の影へ進む」永久ループ防止）
+      appendStory(
+        "note",
+        "終点の影から身をひるがえした。一本道に戻り道はない。旅はここで途切れる。"
+      );
+      try {
+        await writeEnding("lose");
+      } catch (e) {
+        state.gameOver = true;
+        state.ending = "lose";
+        state.phase = "epilogue";
+        const fb = fallbackEnding("lose");
+        appendStory("title", fb.title);
+        appendStory("ending", fb.narration);
+        emit();
+        save();
+      }
+      return;
     } else {
-      // 逃走など：戦闘カウントは進めない（短い物語のため、ボス前は再挑戦可）
+      // 逃走など：戦闘カウントは進めない（ボス前は再挑戦可）
       appendStory("note", "その場を離れた。道はまだ前にしか続いていない。");
       state.phase = "road";
     }
@@ -707,7 +843,7 @@ export async function chooseAction(choiceText) {
     const next =
       validated.nextChoices.length >= 2
         ? validated.nextChoices
-        : ["斬る", "間合いを取る", "ガラクタを使う", "退く"];
+        : ["斬る", "間合いを取る", "ガラクタを使う", "様子を見る"];
     state.encounter = {
       ...state.encounter,
       choices: next,
@@ -982,15 +1118,23 @@ function stripImagesForSave(s) {
     ...s,
     story: (s.story || []).map((e) => {
       if (e.kind !== "image") return e;
+      // pending を残すとロード後に UI が永久ロックするため、必ず非 pending にする
+      const status =
+        e.status === "ready"
+          ? "omitted"
+          : e.status === "pending"
+            ? "error"
+            : e.status || "omitted";
       return {
         kind: "image",
         id: e.id,
-        status: e.status === "ready" ? "omitted" : e.status,
+        status,
         prompt: e.prompt,
         alt: e.alt,
         src: "",
         at: e.at,
         note: "挨絵はセーブ容量のため保存していません",
+        progress: status === "error" ? "セーブ時に未完了だった挨絵" : e.progress,
       };
     }),
     streamingText: "",
@@ -1014,6 +1158,15 @@ export function load() {
     state = data;
     state.version = 6;
     state.streamingText = "";
+    // 旧セーブの pending 挨絵でボタンが死ぬのを防ぐ
+    clearStuckIllustrations("ロード時に未完了の挨絵を打ち切りました");
+    // 遭遇生成の途中セーブ（encounter なし）は道へ戻す
+    if (state.phase === "encounter" && !state.encounter) {
+      state.phase = "road";
+    }
+    if (state.phase === "ending" && (state.cleared || state.gameOver)) {
+      state.phase = "epilogue";
+    }
     emit();
     return true;
   } catch {
