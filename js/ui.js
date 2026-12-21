@@ -39,47 +39,61 @@ function renderStats(state) {
       : "ガラクタ: （まだない）";
 }
 
+/** サイドに固定表示する「いまの挨絵」（ログには埋め込まない） */
+function renderStageIllust(state) {
+  const host = $("#stage-illust");
+  if (!host) return;
+  const images = (state.story || []).filter((e) => e.kind === "image");
+  const current = images.length ? images[images.length - 1] : null;
+  host.innerHTML = "";
+  if (!current) {
+    const ph = document.createElement("div");
+    ph.className = "illust-placeholder idle";
+    ph.textContent = engine.getImagesEnabled()
+      ? "（まだ絵はありません）"
+      : "（挨絵オフ）";
+    host.appendChild(ph);
+    return;
+  }
+  if (current.status === "ready" && current.src) {
+    const fig = document.createElement("figure");
+    const img = document.createElement("img");
+    img.src = current.src;
+    img.alt = current.alt || "挨絵";
+    fig.appendChild(img);
+    if (current.alt) {
+      const cap = document.createElement("figcaption");
+      cap.textContent = current.alt;
+      fig.appendChild(cap);
+    }
+    host.appendChild(fig);
+    return;
+  }
+  const ph = document.createElement("div");
+  if (current.status === "pending") {
+    ph.className = "illust-placeholder";
+    ph.textContent = current.progress
+      ? `挨絵を描いています… ${current.progress}`
+      : "挨絵を描いています…";
+  } else if (current.status === "error") {
+    ph.className = "illust-placeholder error";
+    ph.textContent = "挨絵を描けませんでした";
+  } else {
+    ph.className = "illust-placeholder idle";
+    ph.textContent = "（セーブ時に挨絵は省略）";
+  }
+  host.appendChild(ph);
+}
+
 function renderStory(state) {
   const book = $("#story-book");
   book.innerHTML = "";
   for (const entry of state.story) {
+    if (entry.kind === "image") continue; // サイド固定表示のみ
     if (entry.kind === "title") {
       const h = document.createElement("h3");
       h.textContent = entry.text;
       book.appendChild(h);
-      continue;
-    }
-    if (entry.kind === "image") {
-      const fig = document.createElement("figure");
-      fig.className = `story-illust status-${entry.status || "pending"}`;
-      if (entry.status === "ready" && entry.src) {
-        const img = document.createElement("img");
-        img.src = entry.src;
-        img.alt = entry.alt || "挨絵";
-        img.loading = "lazy";
-        fig.appendChild(img);
-        const cap = document.createElement("figcaption");
-        cap.textContent = entry.alt || "";
-        fig.appendChild(cap);
-      } else if (entry.status === "pending") {
-        const ph = document.createElement("div");
-        ph.className = "illust-placeholder";
-        ph.textContent = entry.progress
-          ? `挨絵を描いています… ${entry.progress}`
-          : "挨絵を描いています…";
-        fig.appendChild(ph);
-      } else if (entry.status === "error") {
-        const ph = document.createElement("div");
-        ph.className = "illust-placeholder error";
-        ph.textContent = `挨絵を描けませんでした（物語はそのまま続きます）`;
-        fig.appendChild(ph);
-      } else if (entry.status === "omitted") {
-        const ph = document.createElement("div");
-        ph.className = "illust-placeholder";
-        ph.textContent = "（セーブ時に挨絵は省略されています）";
-        fig.appendChild(ph);
-      }
-      book.appendChild(fig);
       continue;
     }
 
@@ -105,6 +119,11 @@ function renderStory(state) {
   }
 
   book.scrollTop = book.scrollHeight;
+  renderStageIllust(state);
+}
+
+function setGameMode(on) {
+  document.body.classList.toggle("mode-game", !!on);
 }
 
 function isDrawing(state) {
@@ -323,6 +342,7 @@ export function bindUi() {
 
       $("#screen-boot").classList.add("hidden");
       $("#screen-game").classList.remove("hidden");
+      setGameMode(true);
       if (!engine.load()) await engine.startAdventure();
       setBusy(false);
       paint();
@@ -332,6 +352,7 @@ export function bindUi() {
           ? "WebGPU が使えません。最新の Chrome / Edge を推奨。または『スタブ』で物語の骨組みだけ確認できます。"
           : `読み込み失敗: ${e.message || e}`;
       setBusy(false);
+      setGameMode(false);
     }
   });
 

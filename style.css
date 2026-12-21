@@ -1,4 +1,4 @@
-/* newQ — 読書向けタイポグラフィ */
+/* newQ — 読書向け / デスクトップ固定フレーム */
 
 :root {
   --bg: #f3efe6;
@@ -15,7 +15,9 @@
   --font-serif: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", "Shippori Mincho",
     "Source Han Serif JP", Georgia, serif;
   --font-sans: "Hiragino Sans", "Yu Gothic", "Noto Sans JP", "Helvetica Neue", sans-serif;
-  --measure: 40rem;
+  --measure: 42rem;
+  --side-w: 320px;
+  --mast-h: auto;
 }
 
 * {
@@ -25,13 +27,17 @@
 html,
 body {
   margin: 0;
-  min-height: 100%;
+  height: 100%;
   background:
     radial-gradient(ellipse at 50% 0%, #fffaf2 0%, transparent 55%),
     linear-gradient(180deg, var(--bg), var(--bg-deep));
   color: var(--ink);
   font-family: var(--font-sans);
   line-height: 1.7;
+}
+
+.app-shell {
+  min-height: 100%;
 }
 
 .masthead {
@@ -67,7 +73,7 @@ body {
 main {
   max-width: 720px;
   margin: 0 auto;
-  padding: 0.5rem 1.1rem 3rem;
+  padding: 0.5rem 1.1rem 2rem;
 }
 
 .panel {
@@ -97,56 +103,6 @@ main {
 .disclaimer p {
   margin: 0;
   font-family: var(--font-serif);
-}
-
-.story-illust {
-  margin: 0 0 1.2rem;
-  padding: 0;
-  max-width: min(24rem, 100%);
-}
-
-.story-illust img {
-  display: block;
-  width: 100%;
-  height: auto;
-  border: 1px solid var(--rule);
-  background: #efe8dc;
-}
-
-.story-illust figcaption {
-  margin-top: 0.35rem;
-  font-size: 0.85rem;
-  color: var(--muted);
-  font-family: var(--font-sans);
-}
-
-.illust-placeholder {
-  display: grid;
-  place-items: center;
-  min-height: 10rem;
-  border: 1px dashed var(--rule);
-  background: #efe8dc;
-  color: var(--muted);
-  font-size: 0.9rem;
-  padding: 1rem;
-  text-align: center;
-  animation: pulse-soft 1.4s ease-in-out infinite;
-}
-
-.illust-placeholder.error {
-  animation: none;
-  color: var(--warn-ink);
-  background: var(--warn-bg);
-}
-
-@keyframes pulse-soft {
-  0%,
-  100% {
-    opacity: 0.7;
-  }
-  50% {
-    opacity: 1;
-  }
 }
 
 .field {
@@ -242,7 +198,7 @@ progress {
 
 .stat {
   margin: 0;
-  font-size: 0.92rem;
+  font-size: 0.88rem;
   white-space: pre-wrap;
 }
 
@@ -250,7 +206,12 @@ progress {
 .junk {
   margin: 0.35rem 0 0;
   color: var(--muted);
-  font-size: 0.88rem;
+  font-size: 0.84rem;
+}
+
+.junk {
+  max-height: 4.5rem;
+  overflow: auto;
 }
 
 .book-panel {
@@ -341,13 +302,14 @@ progress {
   margin: 0;
   padding: 0.8rem 1rem;
   border-top: 1px dashed var(--rule);
-  max-height: 12rem;
+  max-height: 8rem;
   overflow: auto;
   font-size: 0.75rem;
   background: #1d1b18;
   color: #d7eccf;
   white-space: pre-wrap;
   word-break: break-word;
+  flex-shrink: 0;
 }
 
 .warn {
@@ -395,10 +357,193 @@ progress {
   color: var(--accent);
 }
 
-@media (max-width: 560px) {
-  .story-book {
-    font-size: 1rem;
-    max-height: 50vh;
-    padding: 1rem;
+.illust-placeholder {
+  display: grid;
+  place-items: center;
+  min-height: 10rem;
+  border: 1px dashed var(--rule);
+  background: #efe8dc;
+  color: var(--muted);
+  font-size: 0.9rem;
+  padding: 1rem;
+  text-align: center;
+}
+
+.illust-placeholder:not(.idle):not(.error) {
+  animation: pulse-soft 1.4s ease-in-out infinite;
+}
+
+.illust-placeholder.error {
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.stage-illust-label {
+  margin: 0 0 0.5rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+}
+
+.stage-illust img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--rule);
+  background: #efe8dc;
+}
+
+.stage-illust figcaption {
+  margin-top: 0.35rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+/* —— ゲーム中: ビューポート固定フレーム（デスクトップ想定） —— */
+body.mode-game {
+  overflow: hidden;
+  height: 100vh;
+}
+
+body.mode-game .app-shell {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+body.mode-game .masthead {
+  flex: 0 0 auto;
+  padding: 0.55rem 1rem 0.35rem;
+}
+
+body.mode-game .masthead h1 {
+  font-size: 1.55rem;
+}
+
+body.mode-game .subtitle {
+  display: none;
+}
+
+body.mode-game .badge {
+  margin-top: 0.25rem;
+  font-size: 0.72rem;
+}
+
+body.mode-game .foot {
+  display: none;
+}
+
+body.mode-game main {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: 0.45rem 0.85rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+}
+
+body.mode-game #screen-boot {
+  display: none !important;
+}
+
+.game-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--side-w) minmax(0, 1fr);
+  gap: 0.75rem;
+  overflow: hidden;
+}
+
+.game-side {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  overflow: hidden;
+}
+
+.game-side .status {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0.75rem 0.85rem;
+}
+
+.game-side .toolbar {
+  margin-top: 0.5rem;
+}
+
+.game-side .toolbar .btn {
+  padding: 0.3rem 0.55rem;
+  font-size: 0.78rem;
+}
+
+.stage-illust-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.stage-illust {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.game-main {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  overflow: hidden;
+}
+
+.game-main .book-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+body.mode-game .story-book {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 1.1rem 1.25rem 1.2rem;
+}
+
+.game-main .actions,
+.game-main .epilogue {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0.75rem 1rem 0.9rem;
+  max-height: 38vh;
+  overflow: auto;
+}
+
+@media (min-width: 1280px) {
+  :root {
+    --side-w: 360px;
   }
 }
