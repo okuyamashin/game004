@@ -141,7 +141,8 @@ function renderActions(state) {
   advanceWrap.innerHTML = "";
   epilogue.classList.add("hidden");
   const drawing = isDrawing(state);
-  const locked = busy || drawing;
+  // 挨絵待ちで道ボタンまで永久 disable しない（最終戦で詰まる原因だった）
+  const locked = busy;
 
   if (state.phase === "epilogue") {
     box.classList.add("hidden");
@@ -158,8 +159,17 @@ function renderActions(state) {
   if (drawing) {
     const wait = document.createElement("p");
     wait.className = "hint";
-    wait.textContent = "挨絵を描き終えてから進めます…";
+    wait.textContent = "挨絵を描いています…（待てないときは下のボタンで進められます）";
     advanceWrap.appendChild(wait);
+    const skip = document.createElement("button");
+    skip.type = "button";
+    skip.className = "btn";
+    skip.textContent = "挨絵を打ち切って進む";
+    skip.addEventListener("click", () => {
+      engine.clearStuckIllustrations("プレイヤーが挨絵を打ち切りました");
+      paint();
+    });
+    advanceWrap.appendChild(skip);
   }
 
   if (state.phase === "road" && !state.gameOver && !state.cleared) {
@@ -171,11 +181,18 @@ function renderActions(state) {
       n >= PACING.totalEncounters ? "最終の影へ進む" : `道を進む（第${n}戦へ）`;
     btn.disabled = locked;
     btn.addEventListener("click", async () => {
+      if (busy) return;
+      engine.clearStuckIllustrations();
       setBusy(true, "次の頁を書いています…");
       try {
         await engine.advance();
       } catch (e) {
         console.error(e);
+        try {
+          engine.clearStuckIllustrations();
+        } catch {
+          /* ignore */
+        }
       } finally {
         setBusy(false);
         paint();
@@ -199,6 +216,7 @@ function renderActions(state) {
       b.type = "button";
       b.className = "btn btn-choice";
       b.textContent = c;
+      // 挨絵中も行動は可能（GPU完了待ちで最終戦が死ぬのを防ぐ）
       b.disabled = locked;
       b.addEventListener("click", () => onChoose(c));
       choices.appendChild(b);
@@ -221,11 +239,17 @@ function renderActions(state) {
 
 async function onChoose(text) {
   if (busy) return;
+  engine.clearStuckIllustrations();
   setBusy(true, "結果を紡いでいます…");
   try {
     await engine.chooseAction(text);
   } catch (e) {
     console.error(e);
+    try {
+      engine.clearStuckIllustrations();
+    } catch {
+      /* ignore */
+    }
   } finally {
     setBusy(false);
     paint();
