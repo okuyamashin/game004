@@ -34,7 +34,7 @@ assert.ok(peekNarration('{"narration":"途中まで').startsWith("途中"));
 
 await engine.startAdventure();
 let s = engine.getState();
-assert.equal(s.version, 5);
+assert.equal(s.version, 6);
 assert.equal(s.encounterIndex, 0);
 assert.equal(s.player.weapon.name, "木の枝");
 assert.equal(s.player.junk.length, 0);

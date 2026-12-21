@@ -10,6 +10,7 @@ import {
   EVENT_SCHEMA,
   ENDING_SCHEMA,
   PACING,
+  IMAGE_PROMPT_HINT,
   buildContinuity,
   isBossBattle,
   nextBattleNumber,
@@ -294,6 +295,7 @@ export function fillDefaultsForKind(kind, partial) {
         Array.isArray(partial.choices) && partial.choices.length
           ? partial.choices
           : ["斬る", "話しかける", "観察する", "退く"],
+      imagePrompt: partial.imagePrompt || "",
       scene: partial.scene,
     };
   }
@@ -308,6 +310,7 @@ export function fillDefaultsForKind(kind, partial) {
     return {
       title: partial.title || "途切れた終章",
       narration,
+      imagePrompt: partial.imagePrompt || "",
     };
   }
   // resolve (default)
@@ -482,9 +485,10 @@ export async function generateEncounter(state, { onStream } = {}) {
   const n = nextBattleNumber(state);
   const user = `一本道の短編。全${PACING.totalEncounters}戦中の第${n}戦を生成。
 ${boss ? "最終戦（クライマックス）。余韻は残しつつ冗長にしない。" : "通常戦。導入は簡潔に。"}
+戦闘は短く：プレイヤー行動${PACING.maxActionsPerCombat}回以内で決着する想定。monster.hp は控えめに。
 連続性: ${continuityBlock(state)}
 
-JSONキー: narration（日本語2〜3文）, monster{name,hp,atk,desc}, choices（日本語の行動2〜4）
+JSONキー: narration（日本語2〜3文）, imagePrompt（${IMAGE_PROMPT_HINT}）, monster{name,hp,atk,desc}, choices（日本語の行動2〜4）
 choicesは攻撃・交渉・観察・ガラクタ・逃走など多様に。必ずJSONを最後まで閉じる。`;
 
   return chatJson({
@@ -497,13 +501,19 @@ choicesは攻撃・交渉・観察・ガラクタ・逃走など多様に。必�
   });
 }
 
-export async function resolveAction(state, choiceText, { onStream } = {}) {
-  if (stubMode) return stubResolve(state, choiceText, onStream);
-  const user = `行動の結果を物語として裁定。
+export async function resolveAction(
+  state,
+  choiceText,
+  { onStream, actionIndex = 1, maxActions = 3, forceFinale = false } = {}
+) {
+  if (stubMode) return stubResolve(state, choiceText, onStream, { forceFinale, actionIndex });
+  const user = `行動の結果を物語として裁定（短い戦闘）。
 連続性: ${continuityBlock(state)}
 敵: ${JSON.stringify(state.encounter?.monster || null)}
 行動: ${JSON.stringify(choiceText)}
+手数: ${actionIndex}/${maxActions}${forceFinale ? "（最終手。必ず combatOver:true と勝利か逃走で決着）" : ""}
 
+戦闘は最大${maxActions}手。monsterHp を十分減らし、早めに combatOver せよ。
 narration は情景豊かだが2〜3文で短く。
 effects 差分キー: hp,maxHp,atk,def,gold,exp,monsterHp,
 newWeapon:{name,atk}|null, newArmor:{name,def}|null, junk:[...]
@@ -544,7 +554,7 @@ export async function generateEnding(state, kind, { onStream } = {}) {
 旅の振り返りを必須: 武器=${JSON.stringify(p.weapon)}, 防具=${JSON.stringify(p.armor)},
 ガラクタ=${JSON.stringify(p.junk)}, HP=${p.hp}/${p.maxHp}, 金=${p.gold}, 戦数=${state.encounterIndex}/${PACING.totalEncounters}
 近況: ${continuityBlock(state)}
-JSON: title（短い題）, narration（3〜5文。余韻はあるが冗長にしない）。必ず閉じる。`;
+JSON: title（短い題）, narration（3〜5文。余韻はあるが冗長にしない）, imagePrompt（${IMAGE_PROMPT_HINT}）。必ず閉じる。`;
 
   return chatJson({
     user,
@@ -661,7 +671,10 @@ async function stubEncounter(state, onStream) {
   await fakeStream(narration, onStream);
   const parsed = {
     narration,
-    monster: m,
+    imagePrompt: boss
+      ? "unfinished crowned shadow king at road's end, dark fantasy illustration"
+      : `strange fantasy creature "${m.name}", foggy path encounter, dark fantasy illustration`,
+    monster: { ...m, hp: Math.min(m.hp, boss ? 28 : 18) },
     choices: boss
       ? ["全力で斬る", "冠の由来を問う", "ガラクタを差し出す", "逃げる（末路）"]
       : ["斬りかかる", "話しかける", "ガラクタを振る", "道を譲れと求める"],
@@ -669,7 +682,7 @@ async function stubEncounter(state, onStream) {
   return { raw: JSON.stringify(parsed, null, 2), parsed };
 }
 
-async function stubResolve(state, choiceText, onStream) {
+async function stubResolve(state, choiceText, onStream, { forceFinale = false } = {}) {
   const t = String(choiceText);
   const mon = state.encounter?.monster;
   const n = state.encounterIndex;
@@ -732,6 +745,12 @@ async function stubResolve(state, choiceText, onStream) {
       parsed.discardLine = "前の武器を、章の区切りのように道に置いた。";
     }
   }
+  if (forceFinale && !parsed.escaped) {
+    parsed.combatOver = true;
+    parsed.victory = true;
+    parsed.effects.monsterHp = -(mon?.hp || 20);
+    parsed.narration += " 影は短く散った。";
+  }
   await fakeStream(parsed.narration, onStream);
   return { raw: JSON.stringify(parsed, null, 2), parsed };
 }
@@ -756,7 +775,14 @@ async function stubEnding(state, kind, onStream) {
       ? `影の守護者は、旅人が集めた${p.junk.length}個のガラクタの名前を最後まで読み切れずに散った。片手には『${p.weapon.name}』、肩には『${p.armor.name}』。金は${p.gold}。勝ち負けより先に、物語の余白が残った。一本道はそこで終わり、読者だけが頁をめくれる。`
       : `旅人の足が止まった。HPは尽きたが、袋の中のガラクタ（${p.junk.join("、") || "空"}）はまだ音を立てている。『${p.weapon.name}』は倒れ方を知らず、霧だけが続きの文章を書きかけてやめた。`;
   await fakeStream(narration, onStream);
-  const parsed = { title, narration };
+  const parsed = {
+    title,
+    narration,
+    imagePrompt:
+      kind === "win"
+        ? "traveler at misty road ending, quiet morning, storybook"
+        : "fallen traveler in fog, unfinished journey, storybook",
+  };
   return { raw: JSON.stringify(parsed, null, 2), parsed };
 }
 

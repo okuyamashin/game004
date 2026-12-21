@@ -1,7 +1,7 @@
 /** 「Qwenが紡ぐ奇妙な物語を読む」短編RPGの定数 */
 
 export const GAME_TITLE = "影のほこらの伝説";
-export const SAVE_KEY = "kage-hokora-story-rpg-v5";
+export const SAVE_KEY = "kage-hokora-story-rpg-v6";
 
 /** web-llm 0.2.89 prebuiltAppConfig — Qwen2.5 Instruct */
 export const MODELS = [
@@ -32,11 +32,19 @@ export const MODELS = [
   },
 ];
 
-/** 全4戦。4戦目がクライマックス（ボス） */
+/** 全4戦。4戦目がクライマックス（ボス）。戦闘は短く（2〜3手）。 */
 export const PACING = {
   totalEncounters: 4,
   recentStoryLines: 10,
   junkInPrompt: 12,
+  /** プレイヤー行動の上限（この手数で強制終了） */
+  maxActionsPerCombat: 3,
+  /** 通常敵 HP 上限 ≈ playerAtk * この倍率 */
+  monsterHpAtkFactor: 2.2,
+  /** ボス HP 上限倍率 */
+  bossHpAtkFactor: 2.8,
+  /** 1行動あたり最低でも敵HPをこれだけ削る（攻撃相当） */
+  minMonsterHpLossFactor: 0.55,
 };
 
 export const CLAMPS = {
@@ -68,7 +76,7 @@ export const CLAMPS = {
 
 export function createInitialState() {
   return {
-    version: 5,
+    version: 6,
     player: {
       name: "旅人",
       hp: 42,
@@ -153,6 +161,7 @@ export const ENCOUNTER_SCHEMA = JSON.stringify({
   type: "object",
   properties: {
     narration: { type: "string" },
+    imagePrompt: { type: "string" },
     monster: {
       type: "object",
       properties: {
@@ -237,6 +246,11 @@ export const ENDING_SCHEMA = JSON.stringify({
   properties: {
     title: { type: "string" },
     narration: { type: "string" },
+    imagePrompt: { type: "string" },
   },
   required: ["narration"],
 });
+
+/** 英語 imagePrompt 用の短いスタイル接尾（image.js と同じ系統） */
+export const IMAGE_PROMPT_HINT =
+  "short English visual description of the monster/scene only (no Japanese), e.g. 'foggy road, price-tag shadow creature'";
