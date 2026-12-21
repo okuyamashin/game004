@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>newQ</title>
+    <meta
+      name="description"
+      content="newQ — ブラウザ内の Qwen2.5 が紡ぐ一本道の短編RPG"
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <h1 id="game-title">newQ</h1>
+      <p id="game-sub" class="subtitle">影のほこらの伝説</p>
+      <p id="model-badge" class="badge">モデル未ロード</p>
+    </header>
+
+    <main>
+      <section id="screen-boot" class="panel boot">
+        <p class="lead">
+          <strong>newQ</strong> は、ブラウザのなかの小さな Qwen2.5
+          が奇妙な物語を書き、あなたがそれを読むための短編RPGです。サーバーも API
+          キーも不要。一本道を進むたびに遭遇が生まれ、選択肢の結果がステータスを動かします。
+        </p>
+        <p id="webgpu-warning" class="warn hidden" role="status"></p>
+
+        <label class="field">
+          <span>モデル</span>
+          <select id="model-select"></select>
+        </label>
+        <p class="hint">
+          初回のみダウンロード（以降はキャッシュ）。GPU が shader-f16
+          非対応なら自動で q4f32 に切替。全4戦・読み切り約10〜15分。
+        </p>
+
+        <label class="check">
+          <input type="checkbox" id="chk-stub" />
+          スタブ語り手で動かす（WebGPUなし／骨組みの確認用）
+        </label>
+
+        <div class="progress-wrap">
+          <progress id="load-progress" max="100" value="0"></progress>
+          <p id="load-progress-label" class="hint">モデルを選んで読み込んでください</p>
+        </div>
+
+        <button type="button" id="btn-load-model" class="btn btn-primary">
+          読みはじめる
+        </button>
+      </section>
+
+      <section id="screen-game" class="hidden">
+        <aside class="panel status">
+          <pre id="stat-line" class="stat"></pre>
+          <p id="equip-line" class="equip"></p>
+          <p id="junk-line" class="junk"></p>
+          <div class="toolbar">
+            <button type="button" id="btn-save" class="btn">セーブ</button>
+            <button type="button" id="btn-new-game" class="btn">最初から</button>
+            <button type="button" id="btn-copy-story" class="btn">ログをコピー</button>
+            <button type="button" id="btn-download-story" class="btn">ログを保存</button>
+            <label class="check inline">
+              <input type="checkbox" id="chk-raw" />
+              生JSON
+            </label>
+          </div>
+        </aside>
+
+        <article class="panel book-panel">
+          <div id="story-book" class="story-book" aria-live="polite"></div>
+          <pre id="raw-json" class="raw hidden"></pre>
+        </article>
+
+        <section id="action-panel" class="panel actions">
+          <p id="enc-meta" class="enc-meta hidden"></p>
+          <p id="enc-desc" class="enc-desc hidden"></p>
+          <div id="advance-wrap"></div>
+          <div id="choices" class="choices"></div>
+          <div id="custom-row" class="custom-row hidden">
+            <input
+              id="custom-action"
+              type="text"
+              maxlength="36"
+              placeholder="自分の言葉で行動する…"
+              autocomplete="off"
+            />
+            <button type="button" id="btn-custom" class="btn">実行</button>
+          </div>
+        </section>
+
+        <section id="epilogue-panel" class="panel epilogue hidden">
+          <p id="epilogue-msg"></p>
+          <div class="toolbar">
+            <button type="button" id="btn-copy-story-end" class="btn btn-primary">
+              物語をコピー
+            </button>
+            <button type="button" id="btn-download-story-end" class="btn">
+              テキスト保存
+            </button>
+            <button type="button" id="btn-restart-end" class="btn">もう一度</button>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <div id="busy-overlay" class="busy hidden">
+      <p id="busy-msg">語り手が筆を走らせています…</p>
+    </div>
+
+    <footer class="foot">
+      <p>newQ · WebLLM @mlc-ai/web-llm@0.2.89 · <a href="./README.md">README</a></p>
+    </footer>
+
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>
