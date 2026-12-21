@@ -14,6 +14,18 @@ import {
   totalDef,
 } from "./data.js";
 import * as llm from "./llm.js";
+import * as image from "./image.js";
+
+/** 挨絵を描くか（UI がセット）。失敗してもゲームは続行。 */
+let imagesEnabled = false;
+
+export function setImagesEnabled(on) {
+  imagesEnabled = !!on;
+}
+
+export function getImagesEnabled() {
+  return imagesEnabled;
+}
 
 let state = createInitialState();
 const listeners = new Set();
@@ -178,6 +190,14 @@ function maybeLevelUp() {
   }
 }
 
+function capMonsterHp(rawHp, { boss = false } = {}) {
+  const atk = Math.max(1, totalAtk(state.player));
+  const factor = boss ? PACING.bossHpAtkFactor : PACING.monsterHpAtkFactor;
+  const maxHp = Math.max(12, Math.round(atk * factor));
+  const minHp = Math.max(8, Math.round(atk * 1.1));
+  return clamp(rawHp, [minHp, maxHp], Math.round((minHp + maxHp) / 2));
+}
+
 function validateEncounter(parsed) {
   if (!parsed?.monster || typeof parsed.monster !== "object") return null;
   const choices = Array.isArray(parsed.choices)
@@ -186,16 +206,70 @@ function validateEncounter(parsed) {
         .filter(Boolean)
     : [];
   if (!parsed.narration || choices.length < 1) return null;
+  const boss = isBossBattle(state);
+  const hp = capMonsterHp(parsed.monster.hp, { boss });
   return {
     narration: sanitizeText(parsed.narration, CLAMPS.maxNarrationLen),
+    imagePrompt: sanitizeText(parsed.imagePrompt || "", 180),
     monster: {
       name: sanitizeText(parsed.monster.name, CLAMPS.maxNameLen) || "無名の影",
-      hp: clamp(parsed.monster.hp, CLAMPS.monsterHp, 24),
+      hp,
+      maxHp: hp,
       atk: clamp(parsed.monster.atk, CLAMPS.monsterAtk, 8),
       desc: sanitizeText(parsed.monster.desc, CLAMPS.maxDescLen) || "……",
     },
     choices: choices.slice(0, CLAMPS.maxChoices),
   };
+}
+
+/** Qwen の効果を短い戦闘向けに補正（最低ダメージ・手数上限） */
+function enforceShortCombat(validated, { actionIndex, escapedIntent }) {
+  const mon = state.encounter?.monster;
+  if (!mon || !validated) return validated;
+  const effects = { ...(validated.effects || {}) };
+
+  if (escapedIntent) {
+    validated.combatOver = true;
+    validated.escaped = true;
+    validated.victory = false;
+    validated.effects = effects;
+    return validated;
+  }
+
+  const atk = Math.max(1, totalAtk(state.player));
+  const minLoss = Math.max(
+    4,
+    Math.ceil(atk * PACING.minMonsterHpLossFactor),
+    Math.ceil((mon.maxHp || mon.hp) / PACING.maxActionsPerCombat)
+  );
+  let loss = effects.monsterHp != null ? -Number(effects.monsterHp) : 0;
+  if (!(loss > 0)) loss = 0;
+  if (loss < minLoss) {
+    effects.monsterHp = -minLoss;
+  }
+
+  const projected = mon.hp + (effects.monsterHp || 0);
+  if (projected <= 0) {
+    validated.combatOver = true;
+    validated.victory = true;
+    validated.escaped = false;
+  }
+
+  // 3手目は必ず決着（生存していれば勝利）
+  if (actionIndex >= PACING.maxActionsPerCombat) {
+    validated.combatOver = true;
+    if (!validated.escaped) {
+      validated.victory = true;
+      const need = mon.hp;
+      if (need > 0) {
+        const cur = effects.monsterHp != null ? Number(effects.monsterHp) : 0;
+        effects.monsterHp = Math.min(cur, -need);
+      }
+    }
+  }
+
+  validated.effects = effects;
+  return validated;
 }
 
 function validateResolve(parsed) {
@@ -217,25 +291,35 @@ function validateResolve(parsed) {
 }
 
 function fallbackEncounter(boss, n) {
+  const hp = capMonsterHp(boss ? 40 : 20, { boss });
   return {
     narration: boss
       ? "道の終わりに、影の守護者が立っていた。言葉少なめの保険の章。"
       : `第${n}の敵——『一般的な影』が現れた。語り手が黙ったときの控え。`,
+    imagePrompt: boss
+      ? "crowned shadow guardian on a broken road, dark fantasy"
+      : "featureless shadow figure on a misty path, dark fantasy",
     monster: boss
       ? {
           name: "影の守護者",
-          hp: 90,
+          hp,
+          maxHp: hp,
           atk: 14,
           desc: "一本道の終点を守る影。",
         }
       : {
           name: "一般的な影",
-          hp: 24,
+          hp,
+          maxHp: hp,
           atk: 8,
           desc: "特徴がないのが特徴。",
         },
     choices: ["斬る", "話しかける", "ガラクタを使う", "退く"],
   };
+}
+
+function forceFinaleNarration(name) {
+  return `三度の息のあと、『${name}』は物語の余白へ溶ける。決着は短く、道はまた一本だけ残った。`;
 }
 
 function fallbackResolve(choice) {
@@ -284,6 +368,51 @@ function fallbackEnding(kind) {
   };
 }
 
+async function maybeDrawIllustration({ imagePrompt, label, alt }) {
+  if (!imagesEnabled || !image.isImageReady()) return;
+  const prompt = image.buildImagePrompt(imagePrompt, label);
+  const id = `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  state.story = [
+    ...state.story,
+    {
+      kind: "image",
+      id,
+      status: "pending",
+      prompt,
+      alt: alt || label || "illustration",
+      src: "",
+      at: Date.now(),
+    },
+  ];
+  emit();
+  try {
+    const res = await image.generateIllustration(prompt, {
+      label,
+      onProgress: (msg) => {
+        const entry = state.story.find((e) => e.id === id);
+        if (entry) entry.progress = msg;
+        emit();
+      },
+    });
+    state.story = state.story.map((e) =>
+      e.id === id
+        ? { ...e, status: "ready", src: res.dataUrl, progress: "" }
+        : e
+    );
+  } catch (e) {
+    state.story = state.story.map((e) =>
+      e.id === id
+        ? {
+            ...e,
+            status: "error",
+            progress: String(e.message || e),
+          }
+        : e
+    );
+  }
+  emit();
+}
+
 async function writeEnding(kind) {
   state.phase = "ending";
   state.ending = kind;
@@ -294,6 +423,7 @@ async function writeEnding(kind) {
   let raw = "";
   let title = kind === "win" ? "終章" : "途切れ";
   let narration = "";
+  let imagePrompt = "";
   try {
     const res = await llm.generateEnding(state, kind, {
       onStream: (_raw, peek) => setStream(peek),
@@ -302,6 +432,7 @@ async function writeEnding(kind) {
     if (res.parsed?.narration) {
       narration = sanitizeText(res.parsed.narration, CLAMPS.maxEndingLen);
       if (res.parsed.title) title = sanitizeText(res.parsed.title, 40) || title;
+      imagePrompt = sanitizeText(res.parsed.imagePrompt || "", 180);
     }
   } catch (e) {
     raw = String(e.message || e);
@@ -316,6 +447,16 @@ async function writeEnding(kind) {
   state.lastRawJson = raw;
   appendStory("title", title);
   appendStory("ending", narration);
+  emit();
+  await maybeDrawIllustration({
+    imagePrompt:
+      imagePrompt ||
+      (kind === "win"
+        ? "lonely traveler at the end of a foggy road, morning light"
+        : "fallen traveler in mist, broken path, quiet ending"),
+    label: title,
+    alt: title,
+  });
   state.phase = "epilogue";
   emit();
   save();
@@ -434,10 +575,17 @@ export async function beginEncounter() {
     ...validated,
     isBoss: boss,
     battleNo: n,
+    actionsTaken: 0,
     monster: { ...validated.monster },
   };
   state.phase = "encounter";
   emit();
+  // 文章のあとで挨絵（GPU 競合を避ける）
+  await maybeDrawIllustration({
+    imagePrompt: validated.imagePrompt,
+    label: validated.monster.name,
+    alt: validated.monster.name,
+  });
   save();
 }
 
@@ -448,13 +596,22 @@ export async function chooseAction(choiceText) {
 
   appendStory("action", choice);
   state.phase = "resolve_wait";
+  state.encounter.actionsTaken = (state.encounter.actionsTaken || 0) + 1;
+  const actionIndex = state.encounter.actionsTaken;
+  const escapedIntent = /逃|退|離脱|走る/.test(choice);
   emit();
 
   let raw = "";
   let validated = null;
+  const resolveOpts = {
+    actionIndex,
+    maxActions: PACING.maxActionsPerCombat,
+    forceFinale: actionIndex >= PACING.maxActionsPerCombat && !escapedIntent,
+  };
   try {
     const first = await llm.resolveAction(state, choice, {
       onStream: (_r, peek) => setStream(peek),
+      ...resolveOpts,
     });
     raw = first.raw;
     validated = validateResolve(first.parsed);
@@ -471,6 +628,7 @@ export async function chooseAction(choiceText) {
               ? `${kept}\n\n（語り直しています…）\n\n${peek || ""}`
               : peek
           ),
+        ...resolveOpts,
       });
       raw = `${first.raw || ""}\n\n==== engine-retry ====\n\n${second.raw || ""}`;
       validated = validateResolve(second.parsed);
@@ -482,6 +640,26 @@ export async function chooseAction(choiceText) {
   if (!validated) {
     validated = fallbackResolve(choice);
     raw += "\n/* fallback resolve */\n" + JSON.stringify(validated, null, 2);
+  }
+
+  validated = enforceShortCombat(validated, { actionIndex, escapedIntent });
+
+  // 3手目強制決着で narration が弱い／未決着語りのとき締めを補う
+  if (
+    actionIndex >= PACING.maxActionsPerCombat &&
+    validated.combatOver &&
+    validated.victory &&
+    !escapedIntent
+  ) {
+    const monName = state.encounter?.monster?.name || "影";
+    if (!validated.narration || validated.narration.length < 12) {
+      validated.narration = forceFinaleNarration(monName);
+    } else if (!/倒|散|溶|消|決着|終わ/.test(validated.narration)) {
+      validated.narration =
+        sanitizeText(validated.narration, CLAMPS.maxNarrationLen - 80) +
+        " " +
+        forceFinaleNarration(monName);
+    }
   }
 
   state.lastRawJson = raw;
@@ -548,16 +726,73 @@ export function storyPlainText() {
       if (e.kind === "action") return `＞ ${e.text}`;
       if (e.kind === "note") return `（${e.text}）`;
       if (e.kind === "discard") return `※ ${e.text}`;
+      if (e.kind === "image") {
+        if (e.status === "ready") return `［挨絵: ${e.alt || e.prompt || "illustration"}］`;
+        if (e.status === "pending") return `［挨絵を描いています…］`;
+        if (e.status === "error") return `［挨絵失敗］`;
+        return "";
+      }
       if (e.kind === "event") return e.text;
       if (e.kind === "ending") return e.text;
       return e.text;
     })
+    .filter(Boolean)
     .join("\n\n");
+}
+
+/** HTML 書き出し（挨絵 dataURL を含む。大きいのでダウンロード専用） */
+export function storyHtmlDocument() {
+  const escape = (s) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const body = state.story
+    .map((e) => {
+      if (e.kind === "title") return `<h2>${escape(e.text)}</h2>`;
+      if (e.kind === "action") return `<p class="action">＞ ${escape(e.text)}</p>`;
+      if (e.kind === "note") return `<p class="note">（${escape(e.text)}）</p>`;
+      if (e.kind === "discard") return `<p class="discard">※ ${escape(e.text)}</p>`;
+      if (e.kind === "image" && e.status === "ready" && e.src) {
+        return `<figure><img src="${e.src}" alt="${escape(e.alt || "")}" /><figcaption>${escape(e.alt || "")}</figcaption></figure>`;
+      }
+      if (e.kind === "image") return "";
+      return `<p>${escape(e.text)}</p>`;
+    })
+    .join("\n");
+  return `<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"/><title>newQ story</title>
+<style>body{font-family:serif;max-width:40rem;margin:2rem auto;line-height:1.85;padding:0 1rem}
+img{max-width:100%;height:auto;border:1px solid #ccc}figcaption{color:#666;font-size:.9rem}
+.action{color:#8b3a2a}.note{color:#666}.discard{font-style:italic}</style></head><body>
+<h1>newQ</h1>
+${body}
+</body></html>`;
+}
+
+function stripImagesForSave(s) {
+  return {
+    ...s,
+    story: (s.story || []).map((e) => {
+      if (e.kind !== "image") return e;
+      return {
+        kind: "image",
+        id: e.id,
+        status: e.status === "ready" ? "omitted" : e.status,
+        prompt: e.prompt,
+        alt: e.alt,
+        src: "",
+        at: e.at,
+        note: "挨絵はセーブ容量のため保存していません",
+      };
+    }),
+    streamingText: "",
+  };
 }
 
 export function save() {
   try {
-    localStorage.setItem(SAVE_KEY, JSON.stringify(state));
+    localStorage.setItem(SAVE_KEY, JSON.stringify(stripImagesForSave(state)));
   } catch {
     /* ignore */
   }
@@ -568,8 +803,9 @@ export function load() {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return false;
     const data = JSON.parse(raw);
-    if (!data?.player || data.version !== 5) return false;
+    if (!data?.player || (data.version !== 6 && data.version !== 5)) return false;
     state = data;
+    state.version = 6;
     state.streamingText = "";
     emit();
     return true;
