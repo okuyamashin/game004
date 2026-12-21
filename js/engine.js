@@ -487,23 +487,21 @@ async function writeEnding(kind) {
   state.lastRawJson = raw;
   appendStory("title", title);
   appendStory("ending", narration);
-  emit();
-  try {
-    await maybeDrawIllustration({
-      imagePrompt:
-        imagePrompt ||
-        (kind === "win"
-          ? "lonely traveler at the end of a foggy road, morning light"
-          : "fallen traveler in mist, broken path, quiet ending"),
-      label: title,
-      alt: title,
-    });
-  } catch {
-    clearStuckIllustrations("終章の挨絵に失敗しました");
-  }
+  // 挨絵完了を待たず epilogue に進める（SD-Turbo ハングで終章 UI が死ぬのを防ぐ）
   state.phase = "epilogue";
   emit();
   save();
+  void maybeDrawIllustration({
+    imagePrompt:
+      imagePrompt ||
+      (kind === "win"
+        ? "lonely traveler at the end of a foggy road, morning light"
+        : "fallen traveler in mist, broken path, quiet ending"),
+    label: title,
+    alt: title,
+  }).catch(() => {
+    clearStuckIllustrations("終章の挨絵に失敗しました");
+  });
 }
 
 function checkDeath() {
@@ -681,17 +679,15 @@ export async function beginEncounter() {
   };
   state.phase = "encounter";
   emit();
-  // 文章のあとで挨絵（GPU 競合を避ける）。失敗・タイムアウトでも進行可。
-  try {
-    await maybeDrawIllustration({
-      imagePrompt: validated.imagePrompt,
-      label: validated.monster.name,
-      alt: validated.monster.name,
-    });
-  } catch {
-    clearStuckIllustrations("挨絵に失敗しました");
-  }
   save();
+  // 挨絵は文章・選択肢の後ろで非同期（完了待ちで最終戦が死ぬのを防ぐ）
+  void maybeDrawIllustration({
+    imagePrompt: validated.imagePrompt,
+    label: validated.monster.name,
+    alt: validated.monster.name,
+  }).catch(() => {
+    clearStuckIllustrations("挨絵に失敗しました");
+  });
 }
 
 export async function chooseAction(choiceText) {

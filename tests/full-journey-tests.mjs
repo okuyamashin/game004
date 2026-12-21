@@ -76,11 +76,24 @@ async function playToWin() {
   assert.ok(sawFinalButton, "should pass through 最終の影へ進む");
   assert.ok(sawBoss, "should fight boss");
   assert.ok(s.story.some((e) => e.kind === "ending"));
+  // 挨絵は epilogue 後に非同期で終わることがあるので、短く待つ
+  for (let i = 0; i < 50; i++) {
+    if (
+      !engine
+        .getState()
+        .story.some((e) => e.kind === "image" && e.status === "pending")
+    ) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
   assert.ok(
-    !s.story.some((e) => e.kind === "image" && e.status === "pending"),
-    "no pending images at epilogue"
+    !engine
+      .getState()
+      .story.some((e) => e.kind === "image" && e.status === "pending"),
+    "pending images should settle after epilogue"
   );
-  return s;
+  return engine.getState();
 }
 
 async function withImages(on) {
