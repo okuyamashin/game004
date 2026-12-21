@@ -23,9 +23,13 @@ let stubMode = false;
 
 const SYSTEM_JA = `あなたは日本語の短編RPGの語り手兼ゲームマスターです。
 出力は必ず1つのJSONオブジェクトのみ。説明文やコードフェンスは禁止。
-narration は文学的で少し長めの日本語（2〜5文程度）。雰囲気・五感・奇妙さを大切に。
+narration は文学的だが簡潔に（基本2〜3文、最大でも4文）。雰囲気・五感・奇妙さを大切に。
 近況の物語と整合させ、所持装備やガラクタを自然に織り込んでよい。
-キー名はスキーマ通り。数値は整数。英語・中国語の長文は避ける。`;
+キー名はスキーマ通り。数値は整数。英語・中国語の長文は避ける。
+JSONは途中で切れないよう、冗長な繰り返しを避けて必ず最後まで閉じてください。`;
+
+const DEFAULT_MAX_TOKENS = 1000;
+const RETRY_NOTE = "（語り直しています…）";
 
 export function isStubMode() {
   return stubMode;
@@ -92,12 +96,16 @@ export async function loadModel(modelEntry, onProgress) {
   return { modelId, stub: false };
 }
 
-export function extractJson(text) {
-  const cleaned = String(text || "")
+export function cleanModelText(text) {
+  return String(text || "")
     .replace(/<think>[\s\S]*?<\/think>/gi, "")
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
+}
+
+export function extractJson(text) {
+  const cleaned = cleanModelText(text);
   try {
     return JSON.parse(cleaned);
   } catch {
@@ -121,10 +129,12 @@ export function peekNarration(partial) {
     /"narration"\s*:\s*"((?:\\.|[^"\\])*)"/
   );
   if (!m) {
-    const open = String(partial || "").match(/"narration"\s*:\s*"((?:\\.|[^"\\])*)$/);
+    const open = String(partial || "").match(
+      /"narration"\s*:\s*"((?:\\.|[^"\\])*)$/
+    );
     if (!open) return "";
     try {
-      return JSON.parse(`"${open[1]}`);
+      return JSON.parse(`"${open[1]}"`);
     } catch {
       return open[1]
         .replace(/\\n/g, "\n")
@@ -139,12 +149,189 @@ export function peekNarration(partial) {
   }
 }
 
+/** 括弧・文字列が閉じているか（粗い検査） */
+export function isJsonStructurallyBalanced(text) {
+  const s = cleanModelText(text);
+  const start = s.indexOf("{");
+  if (start < 0) return false;
+  let depthObj = 0;
+  let depthArr = 0;
+  let inString = false;
+  let escape = false;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escape = true;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") depthObj++;
+    else if (ch === "}") depthObj--;
+    else if (ch === "[") depthArr++;
+    else if (ch === "]") depthArr--;
+    if (depthObj < 0 || depthArr < 0) return false;
+  }
+  return !inString && depthObj === 0 && depthArr === 0;
+}
+
+export function looksTruncated(text, finishReason) {
+  if (finishReason === "length") return true;
+  if (!text || !String(text).trim()) return true;
+  if (extractJson(text)) return false;
+  return !isJsonStructurallyBalanced(text);
+}
+
+/**
+ * 途中切断JSONを閉じてパースを試みる。
+ * だめでも narration が取れれば kind 向けデフォルトを埋めて返す。
+ */
+export function salvageTruncatedJson(text, kind = "resolve") {
+  const cleaned = cleanModelText(text);
+  const start = cleaned.indexOf("{");
+  if (start < 0) {
+    const narrationOnly = peekNarration(cleaned);
+    if (!narrationOnly) return null;
+    return {
+      parsed: fillDefaultsForKind(kind, { narration: narrationOnly }),
+      repairedRaw: null,
+      usedDefaults: true,
+    };
+  }
+
+  let s = cleaned.slice(start);
+  let inString = false;
+  let escape = false;
+  const stack = [];
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escape = true;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") stack.push("}");
+    else if (ch === "[") stack.push("]");
+    else if (ch === "}" || ch === "]") {
+      if (stack.length && stack[stack.length - 1] === ch) stack.pop();
+    }
+  }
+
+  let repaired = s;
+  if (inString) repaired += '"';
+  // trailing comma cleanup before closers
+  repaired = repaired.replace(/,\s*$/, "");
+  while (stack.length) repaired += stack.pop();
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(repaired);
+  } catch {
+    // さらに緩く: 末尾の不完全キーを切って閉じる
+    const trimmed = repaired.replace(/,\s*"[^"]*"?\s*:?\s*"?[^"]*$/, "");
+    const again = trimmed.replace(/,\s*$/, "") + (trimmed.includes("{") ? "" : "");
+    try {
+      let t = again;
+      if (!t.trim().endsWith("}")) {
+        const open = (t.match(/{/g) || []).length - (t.match(/}/g) || []).length;
+        t += "}".repeat(Math.max(0, open));
+      }
+      parsed = JSON.parse(t);
+      repaired = t;
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const narration = parsed?.narration || peekNarration(cleaned);
+  if (!parsed && !narration) return null;
+
+  const base = parsed && typeof parsed === "object" ? parsed : { narration };
+  if (!base.narration && narration) base.narration = narration;
+
+  return {
+    parsed: fillDefaultsForKind(kind, base),
+    repairedRaw: repaired,
+    usedDefaults: !parsed || !parsed.narration,
+  };
+}
+
+export function fillDefaultsForKind(kind, partial) {
+  const narration =
+    (partial && partial.narration) || "霧が一瞬、文章の続きを飲み込んだ。";
+  if (kind === "encounter") {
+    return {
+      narration,
+      monster: partial.monster || {
+        name: "霧の残滓",
+        hp: 24,
+        atk: 8,
+        desc: "途切れた文から生まれた影。",
+      },
+      choices:
+        Array.isArray(partial.choices) && partial.choices.length
+          ? partial.choices
+          : ["斬る", "話しかける", "観察する", "退く"],
+      scene: partial.scene,
+    };
+  }
+  if (kind === "event") {
+    return {
+      narration,
+      effects: partial.effects || {},
+      discardLine: partial.discardLine || "",
+    };
+  }
+  if (kind === "ending") {
+    return {
+      title: partial.title || "途切れた終章",
+      narration,
+    };
+  }
+  // resolve (default)
+  return {
+    narration,
+    discardLine: partial.discardLine || "",
+    effects: partial.effects || {},
+    combatOver:
+      typeof partial.combatOver === "boolean" ? partial.combatOver : true,
+    victory: !!partial.victory,
+    escaped: !!partial.escaped,
+    nextChoices: Array.isArray(partial.nextChoices)
+      ? partial.nextChoices
+      : [],
+  };
+}
+
 async function chatJson({
   user,
   schema,
-  max_tokens = 420,
+  max_tokens = DEFAULT_MAX_TOKENS,
   temperature = 0.85,
   onStream,
+  kind = "resolve",
 }) {
   if (stubMode) throw new Error("STUB");
   if (!engine) throw new Error("モデル未ロード");
@@ -154,58 +341,135 @@ async function chatJson({
     { role: "user", content: user },
   ];
 
-  const runOnce = async (msgs, temp) => {
+  const runOnce = async (msgs, temp, tokenBudget, streamPeek) => {
     let raw = "";
+    let finishReason = null;
     const req = {
       messages: msgs,
       temperature: temp,
-      max_tokens,
+      max_tokens: tokenBudget,
       stream: true,
       response_format: { type: "json_object", schema },
     };
-    try {
-      const chunks = await engine.chat.completions.create(req);
+
+    const consume = async (chunks) => {
       for await (const chunk of chunks) {
-        const delta = chunk?.choices?.[0]?.delta?.content || "";
+        const choice = chunk?.choices?.[0];
+        const delta = choice?.delta?.content || "";
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
         if (delta) {
           raw += delta;
-          onStream?.(raw, peekNarration(raw));
+          const peek = peekNarration(raw);
+          streamPeek?.(raw, peek);
         }
       }
+    };
+
+    try {
+      const chunks = await engine.chat.completions.create(req);
+      await consume(chunks);
     } catch {
       raw = "";
+      finishReason = null;
       const chunks = await engine.chat.completions.create({
         ...req,
         response_format: { type: "json_object" },
       });
-      for await (const chunk of chunks) {
-        const delta = chunk?.choices?.[0]?.delta?.content || "";
-        if (delta) {
-          raw += delta;
-          onStream?.(raw, peekNarration(raw));
-        }
-      }
+      await consume(chunks);
     }
-    return raw;
+    return { raw, finishReason };
   };
 
-  let raw = await runOnce(messages, temperature);
-  let parsed = extractJson(raw);
+  const attemptLog = [];
+  const first = await runOnce(messages, temperature, max_tokens, (raw, peek) => {
+    onStream?.(raw, peek);
+  });
+  attemptLog.push({
+    label: "attempt1",
+    finishReason: first.finishReason,
+    raw: first.raw,
+  });
+
+  let parsed = extractJson(first.raw);
+  let salvaged = false;
+  let retried = false;
+
+  const truncated = looksTruncated(first.raw, first.finishReason);
+  if (!parsed && (truncated || !first.raw)) {
+    const salvage = salvageTruncatedJson(first.raw, kind);
+    if (salvage?.parsed?.narration) {
+      parsed = salvage.parsed;
+      salvaged = true;
+      attemptLog.push({
+        label: "salvage",
+        repairedRaw: salvage.repairedRaw,
+        usedDefaults: salvage.usedDefaults,
+      });
+    }
+  }
+
+  // salvage でもキー不足で呼び出し側が困る場合があるが、narration があれば再試行しない
+  // （物語の「最初からやり直し」を避ける）。完全失敗時のみ短い再生成。
   if (!parsed) {
-    raw = await runOnce(
+    retried = true;
+    const kept = peekNarration(first.raw);
+    const bridge = kept ? `${kept}\n\n${RETRY_NOTE}` : RETRY_NOTE;
+    onStream?.(first.raw, bridge);
+
+    const retryUser =
+      "前回の出力は途中切断か不正JSONでした。説明なしで有効なJSONのみ再出力。" +
+      "narrationは日本語で2〜3文に短く。必須キーをすべて含め、必ず閉じ括弧まで書くこと。";
+
+    const second = await runOnce(
       [
         ...messages,
-        { role: "assistant", content: raw || "(empty)" },
-        {
-          role: "user",
-          content: "不正です。説明なしで有効なJSONオブジェクトのみ再出力してください。",
-        },
+        { role: "assistant", content: first.raw || "(empty)" },
+        { role: "user", content: retryUser },
       ],
-      0.3
+      0.25,
+      Math.min(max_tokens, 700),
+      (raw, peek) => {
+        const shown = kept
+          ? `${kept}\n\n${RETRY_NOTE}\n\n${peek || ""}`
+          : `${RETRY_NOTE}\n\n${peek || ""}`;
+        onStream?.(raw, shown.trim());
+      }
     );
-    parsed = extractJson(raw);
+    attemptLog.push({
+      label: "attempt2",
+      finishReason: second.finishReason,
+      raw: second.raw,
+    });
+
+    parsed = extractJson(second.raw);
+    if (!parsed) {
+      const salvage2 = salvageTruncatedJson(second.raw, kind);
+      if (salvage2?.parsed) {
+        parsed = salvage2.parsed;
+        salvaged = true;
+        attemptLog.push({
+          label: "salvage2",
+          repairedRaw: salvage2.repairedRaw,
+          usedDefaults: salvage2.usedDefaults,
+        });
+      }
+    }
   }
-  return { raw, parsed };
+
+  const raw = attemptLog
+    .map((a) => {
+      if (a.label.startsWith("salvage")) {
+        return `/* ${a.label} usedDefaults=${!!a.usedDefaults} */\n${
+          a.repairedRaw || ""
+        }`;
+      }
+      return `/* ${a.label} finish_reason=${a.finishReason || "?"} */\n${
+        a.raw || ""
+      }`;
+    })
+    .join("\n\n----\n\n");
+
+  return { raw, parsed, salvaged, retried, attempts: attemptLog };
 }
 
 function continuityBlock(state) {
@@ -217,18 +481,19 @@ export async function generateEncounter(state, { onStream } = {}) {
   const boss = isBossBattle(state);
   const n = nextBattleNumber(state);
   const user = `一本道の短編。全${PACING.totalEncounters}戦中の第${n}戦を生成。
-${boss ? "これが最終戦（クライマックス／ボス）。旅の集大成として濃く。" : "通常戦。短くても余韻のある導入を。"}
+${boss ? "最終戦（クライマックス）。余韻は残しつつ冗長にしない。" : "通常戦。導入は簡潔に。"}
 連続性: ${continuityBlock(state)}
 
-JSONキー: narration（2〜5文の日本語）, monster{name,hp,atk,desc}, choices（日本語の行動2〜4）
-choicesは攻撃・交渉・観察・ガラクタ・逃走など多様に。`;
+JSONキー: narration（日本語2〜3文）, monster{name,hp,atk,desc}, choices（日本語の行動2〜4）
+choicesは攻撃・交渉・観察・ガラクタ・逃走など多様に。必ずJSONを最後まで閉じる。`;
 
   return chatJson({
     user,
     schema: ENCOUNTER_SCHEMA,
-    max_tokens: 380,
+    max_tokens: 1000,
     temperature: boss ? 0.75 : 0.9,
     onStream,
+    kind: "encounter",
   });
 }
 
@@ -239,18 +504,19 @@ export async function resolveAction(state, choiceText, { onStream } = {}) {
 敵: ${JSON.stringify(state.encounter?.monster || null)}
 行動: ${JSON.stringify(choiceText)}
 
-narration は結果を情景豊かに（2〜5文）。
+narration は情景豊かだが2〜3文で短く。
 effects 差分キー: hp,maxHp,atk,def,gold,exp,monsterHp,
 newWeapon:{name,atk}|null, newArmor:{name,def}|null, junk:[...]
 武器/防具は1スロット。新規入手時は旧装備を捨てる想定。discardLine に短い捨て台詞（任意）。
-combatOver / victory / escaped。継続なら nextChoices。`;
+combatOver / victory / escaped。継続なら nextChoices。必ずJSONを閉じる。`;
 
   return chatJson({
     user,
     schema: RESOLVE_SCHEMA,
-    max_tokens: 400,
+    max_tokens: 1100,
     temperature: 0.88,
     onStream,
+    kind: "resolve",
   });
 }
 
@@ -258,15 +524,16 @@ export async function generateRoadEvent(state, { onStream } = {}) {
   if (stubMode) return stubEvent(state, onStream);
   const user = `戦闘の合間の短い道中イベント（非戦闘）。
 連続性: ${continuityBlock(state)}
-霧、残骸、奇妙な商人、ガラクタの山など。narration 2〜4文。
-effects は軽く（hp/gold/junk/装備は稀でよい）。discardLine 任意。`;
+霧、残骸、奇妙な商人、ガラクタの山など。narration は2〜3文。
+effects は軽く（hp/gold/junk/装備は稀でよい）。discardLine 任意。JSONは必ず閉じる。`;
 
   return chatJson({
     user,
     schema: EVENT_SCHEMA,
-    max_tokens: 280,
+    max_tokens: 900,
     temperature: 0.92,
     onStream,
+    kind: "event",
   });
 }
 
@@ -277,15 +544,88 @@ export async function generateEnding(state, kind, { onStream } = {}) {
 旅の振り返りを必須: 武器=${JSON.stringify(p.weapon)}, 防具=${JSON.stringify(p.armor)},
 ガラクタ=${JSON.stringify(p.junk)}, HP=${p.hp}/${p.maxHp}, 金=${p.gold}, 戦数=${state.encounterIndex}/${PACING.totalEncounters}
 近況: ${continuityBlock(state)}
-JSON: title（短い題）, narration（4〜8文。余韻のある日本語）`;
+JSON: title（短い題）, narration（3〜5文。余韻はあるが冗長にしない）。必ず閉じる。`;
 
   return chatJson({
     user,
     schema: ENDING_SCHEMA,
-    max_tokens: 480,
+    max_tokens: 1200,
     temperature: 0.8,
     onStream,
+    kind: "ending",
   });
+}
+
+/**
+ * テスト用: 切断されたストリーム → salvage / 再試行UXをシミュレート
+ * （実モデルなしで「最初からやり直し」防止を検証）
+ */
+export async function simulateTruncatedChat({
+  truncatedRaw,
+  kind = "encounter",
+  retryRaw = null,
+  finishReason = "length",
+  onStream,
+}) {
+  const attemptLog = [];
+  let acc = "";
+  for (const ch of truncatedRaw) {
+    acc += ch;
+    onStream?.(acc, peekNarration(acc));
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  attemptLog.push({ label: "attempt1", finishReason, raw: truncatedRaw });
+
+  let parsed = extractJson(truncatedRaw);
+  let salvaged = false;
+  let retried = false;
+
+  if (!parsed && looksTruncated(truncatedRaw, finishReason)) {
+    const salvage = salvageTruncatedJson(truncatedRaw, kind);
+    if (salvage?.parsed?.narration) {
+      parsed = salvage.parsed;
+      salvaged = true;
+      attemptLog.push({
+        label: "salvage",
+        repairedRaw: salvage.repairedRaw,
+        usedDefaults: salvage.usedDefaults,
+      });
+    }
+  }
+
+  if (!parsed && retryRaw != null) {
+    retried = true;
+    const kept = peekNarration(truncatedRaw);
+    const bridge = kept ? `${kept}\n\n${RETRY_NOTE}` : RETRY_NOTE;
+    onStream?.(truncatedRaw, bridge);
+    let acc2 = "";
+    for (const ch of retryRaw) {
+      acc2 += ch;
+      const peek = peekNarration(acc2);
+      const shown = kept
+        ? `${kept}\n\n${RETRY_NOTE}\n\n${peek || ""}`
+        : `${RETRY_NOTE}\n\n${peek || ""}`;
+      onStream?.(acc2, shown.trim());
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    attemptLog.push({ label: "attempt2", finishReason: "stop", raw: retryRaw });
+    parsed = extractJson(retryRaw) || salvageTruncatedJson(retryRaw, kind)?.parsed;
+  }
+
+  const raw = attemptLog
+    .map((a) => {
+      if (a.label.startsWith("salvage")) {
+        return `/* ${a.label} usedDefaults=${!!a.usedDefaults} */\n${
+          a.repairedRaw || ""
+        }`;
+      }
+      return `/* ${a.label} finish_reason=${a.finishReason || "?"} */\n${
+        a.raw || ""
+      }`;
+    })
+    .join("\n\n----\n\n");
+
+  return { raw, parsed, salvaged, retried, attempts: attemptLog, retryNote: RETRY_NOTE };
 }
 
 /* ========== stubs ========== */
