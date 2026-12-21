@@ -740,7 +740,28 @@ export function storyPlainText() {
     .join("\n\n");
 }
 
-/** HTML 書き出し（挨絵 dataURL を含む。大きいのでダウンロード専用） */
+function entryPlainLine(e) {
+  if (!e) return "";
+  if (e.kind === "title") return `◆ ${e.text}`;
+  if (e.kind === "action") return `＞ ${e.text}`;
+  if (e.kind === "note") return `（${e.text}）`;
+  if (e.kind === "discard") return `※ ${e.text}`;
+  if (e.kind === "image") return "";
+  return e.text || "";
+}
+
+function entryHtmlBlock(e, escape) {
+  if (e.kind === "title") return `<h2>${escape(e.text)}</h2>`;
+  if (e.kind === "action") return `<p class="action">＞ ${escape(e.text)}</p>`;
+  if (e.kind === "note") return `<p class="note">（${escape(e.text)}）</p>`;
+  if (e.kind === "discard") return `<p class="discard">※ ${escape(e.text)}</p>`;
+  return `<p>${escape(e.text)}</p>`;
+}
+
+/**
+ * HTML 書き出し（挨絵 dataURL 付き）。
+ * note.com 向けに、セクション文章コピー／画像を PNG でクリップボードへコピーするボタンを埋め込む。
+ */
 export function storyHtmlDocument() {
   const escape = (s) =>
     String(s || "")
@@ -748,26 +769,212 @@ export function storyHtmlDocument() {
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
-  const body = state.story
-    .map((e) => {
-      if (e.kind === "title") return `<h2>${escape(e.text)}</h2>`;
-      if (e.kind === "action") return `<p class="action">＞ ${escape(e.text)}</p>`;
-      if (e.kind === "note") return `<p class="note">（${escape(e.text)}）</p>`;
-      if (e.kind === "discard") return `<p class="discard">※ ${escape(e.text)}</p>`;
-      if (e.kind === "image" && e.status === "ready" && e.src) {
-        return `<figure><img src="${e.src}" alt="${escape(e.alt || "")}" /><figcaption>${escape(e.alt || "")}</figcaption></figure>`;
+  const escapeAttr = (s) =>
+    escape(s).replace(/'/g, "&#39;");
+  const escapeTextarea = (s) =>
+    escape(s).replace(/<\/textarea/gi, "&lt;/textarea");
+
+  const parts = [];
+  let sectionBuf = [];
+  let sectionIdx = 0;
+  let imageIdx = 0;
+
+  const flushSection = () => {
+    if (!sectionBuf.length) return;
+    const plain = sectionBuf
+      .map(entryPlainLine)
+      .filter(Boolean)
+      .join("\n\n");
+    const html = sectionBuf.map((e) => entryHtmlBlock(e, escape)).join("\n");
+    const id = `sec-${sectionIdx++}`;
+    parts.push(`<section class="text-section" id="${id}">
+${html}
+<div class="copy-bar no-print">
+<button type="button" class="btn-copy-text" data-target="${id}">文章をコピー</button>
+<span class="copy-msg" hidden></span>
+</div>
+<textarea class="copy-src" id="${id}-text" hidden>${escapeTextarea(plain)}</textarea>
+</section>`);
+    sectionBuf = [];
+  };
+
+  for (const e of state.story) {
+    if (e.kind === "image") {
+      flushSection();
+      if (e.status === "ready" && e.src) {
+        const id = `img-${imageIdx++}`;
+        parts.push(`<figure class="illust" id="${id}">
+<img src="${e.src}" alt="${escapeAttr(e.alt || "")}" />
+${e.alt ? `<figcaption>${escape(e.alt)}</figcaption>` : ""}
+<div class="copy-bar no-print">
+<button type="button" class="btn-copy-image" data-img="${id}">画像をコピー</button>
+<a class="dl-fallback" hidden download="${id}.png" href="#">PNGを保存</a>
+<span class="copy-msg" hidden></span>
+</div>
+</figure>`);
       }
-      if (e.kind === "image") return "";
-      return `<p>${escape(e.text)}</p>`;
-    })
-    .join("\n");
-  return `<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"/><title>newQ story</title>
-<style>body{font-family:serif;max-width:40rem;margin:2rem auto;line-height:1.85;padding:0 1rem}
-img{max-width:100%;height:auto;border:1px solid #ccc}figcaption{color:#666;font-size:.9rem}
-.action{color:#8b3a2a}.note{color:#666}.discard{font-style:italic}</style></head><body>
+      continue;
+    }
+    sectionBuf.push(e);
+  }
+  flushSection();
+
+  const wholePlain = storyPlainText();
+
+  return `<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>newQ story</title>
+<style>
+body{font-family:"Hiragino Mincho ProN","Yu Mincho",serif;max-width:40rem;margin:2rem auto;line-height:1.85;padding:0 1rem;color:#1c1915;background:#faf7f1}
+h1{font-size:1.6rem;color:#8b3a2a}
+h2{font-size:1.2rem;color:#8b3a2a;margin:1.4rem 0 .6rem}
+img{max-width:100%;height:auto;border:1px solid #c9c0b0;display:block}
+figcaption{color:#5c564c;font-size:.9rem;margin-top:.35rem}
+.action{color:#a85b3d}.note{color:#5c564c}.discard{font-style:italic;color:#6a4a3a}
+.text-section{margin:0 0 1.2rem}
+.illust{margin:1.2rem 0 1.4rem;padding:0}
+.copy-bar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.55rem}
+.copy-bar button,.copy-bar a{font:inherit;font-size:.85rem;padding:.35rem .7rem;border:1px solid #c9c0b0;background:#fff;color:#1c1915;cursor:pointer;text-decoration:none;border-radius:0}
+.copy-bar button:hover,.copy-bar a:hover{border-color:#8b3a2a;color:#8b3a2a}
+.copy-msg{font-size:.82rem;color:#3d5a45}
+.copy-msg.err{color:#7a2e22}
+.toolbar-top{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:0 0 1.2rem;padding-bottom:.8rem;border-bottom:1px solid #c9c0b0}
+.hint{font-size:.85rem;color:#5c564c;margin:0 0 1rem;line-height:1.6}
+@media print{
+  .no-print{display:none!important}
+  body{background:#fff;max-width:none}
+}
+</style>
+</head>
+<body>
 <h1>newQ</h1>
-${body}
-</body></html>`;
+<p class="hint no-print">note.com などへは、文章と画像を交互にコピーして貼り付けてください。画像はクリップボードへ PNG でコピーします（ブラウザが拒否した場合は「PNGを保存」が出ます）。<code>file://</code> で開いても動くことが多いですが、動かないときはローカルサーバ経由で開いてください。</p>
+<div class="toolbar-top no-print">
+<button type="button" id="btn-copy-all">全文をコピー</button>
+<span class="copy-msg" id="msg-all" hidden></span>
+</div>
+<textarea id="all-text" hidden>${escapeTextarea(wholePlain)}</textarea>
+${parts.join("\n")}
+<script>
+(function () {
+  function showMsg(el, text, isErr) {
+    if (!el) return;
+    el.hidden = false;
+    el.textContent = text;
+    el.classList.toggle("err", !!isErr);
+    clearTimeout(el._t);
+    el._t = setTimeout(function () { el.hidden = true; }, 2500);
+  }
+
+  function canClipboardWrite() {
+    return !!(window.isSecureContext && navigator.clipboard && (navigator.clipboard.write || navigator.clipboard.writeText));
+  }
+
+  async function copyText(text, msgEl) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        if (!document.execCommand("copy")) throw new Error("execCommand failed");
+        ta.remove();
+      }
+      showMsg(msgEl, "コピーしました", false);
+    } catch (e) {
+      showMsg(msgEl, "コピーできませんでした", true);
+    }
+  }
+
+  function dataUrlToPngBlob(dataUrl) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var cv = document.createElement("canvas");
+          cv.width = img.naturalWidth || img.width;
+          cv.height = img.naturalHeight || img.height;
+          var ctx = cv.getContext("2d");
+          ctx.drawImage(img, 0, 0);
+          cv.toBlob(function (blob) {
+            if (blob) resolve(blob);
+            else reject(new Error("toBlob failed"));
+          }, "image/png");
+        } catch (err) {
+          reject(err);
+        }
+      };
+      img.onerror = function () { reject(new Error("image load failed")); };
+      img.src = dataUrl;
+    });
+  }
+
+  async function copyImageFromFig(fig, msgEl, dlLink) {
+    var img = fig.querySelector("img");
+    if (!img || !img.src) {
+      showMsg(msgEl, "画像がありません", true);
+      return;
+    }
+    try {
+      if (!window.isSecureContext || !navigator.clipboard || !navigator.clipboard.write || typeof ClipboardItem === "undefined") {
+        throw new Error("clipboard unavailable");
+      }
+      var pngBlob = await dataUrlToPngBlob(img.src);
+      var item = new ClipboardItem({ "image/png": pngBlob });
+      await navigator.clipboard.write([item]);
+      showMsg(msgEl, "コピーしました", false);
+      if (dlLink) dlLink.hidden = true;
+    } catch (e) {
+      try {
+        var blob = await dataUrlToPngBlob(img.src);
+        var url = URL.createObjectURL(blob);
+        if (dlLink) {
+          dlLink.href = url;
+          dlLink.hidden = false;
+          dlLink.textContent = "PNGを保存";
+        }
+        showMsg(msgEl, "クリップボード不可。下の保存リンクを使ってください", true);
+      } catch (e2) {
+        showMsg(msgEl, "コピーに失敗しました", true);
+      }
+    }
+  }
+
+  document.getElementById("btn-copy-all").addEventListener("click", function () {
+    var t = document.getElementById("all-text");
+    copyText(t ? t.value : "", document.getElementById("msg-all"));
+  });
+
+  document.querySelectorAll(".btn-copy-text").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = btn.getAttribute("data-target");
+      var ta = document.getElementById(id + "-text");
+      var bar = btn.parentElement;
+      copyText(ta ? ta.value : "", bar ? bar.querySelector(".copy-msg") : null);
+    });
+  });
+
+  document.querySelectorAll(".btn-copy-image").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var id = btn.getAttribute("data-img");
+      var fig = document.getElementById(id);
+      var bar = btn.parentElement;
+      var msg = bar ? bar.querySelector(".copy-msg") : null;
+      var dl = bar ? bar.querySelector(".dl-fallback") : null;
+      copyImageFromFig(fig, msg, dl);
+    });
+  });
+})();
+<\/script>
+</body>
+</html>`;
 }
 
 function stripImagesForSave(s) {
